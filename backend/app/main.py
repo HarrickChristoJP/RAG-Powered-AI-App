@@ -27,12 +27,13 @@ logger = logging.getLogger(__name__)
 async def lifespan(_app: FastAPI):
     """Startup and shutdown hooks."""
     logger.info(
-        "Starting PlantPulse AI backend (env=%s, chat_model=%s, embedding_model=%s, db_configured=%s, ai_configured=%s).",
+        "Starting PlantPulse AI backend (env=%s, provider=gemini, chat_model=%s, embedding_model=%s, embedding_dim=%d, db_configured=%s, ai_configured=%s).",
         settings.app_env,
-        settings.openai_chat_model,
-        settings.openai_embedding_model,
+        settings.gemini_chat_model,
+        settings.gemini_embedding_model,
+        settings.gemini_embedding_dimension,
         settings.is_database_configured,
-        settings.is_openai_configured,
+        settings.is_gemini_configured,
     )
     # Run automatic idempotent seed indexing without crashing startup if keys/DB are missing
     seed_status = run_seed_indexing()
@@ -46,7 +47,7 @@ async def lifespan(_app: FastAPI):
 
 app = FastAPI(
     title="PlantPulse AI — Knowledge Assistant API",
-    description="Retrieval-Augmented Generation (RAG) API backed by OpenAI and Supabase pgvector.",
+    description="Retrieval-Augmented Generation (RAG) API backed by Google Gemini and Supabase pgvector.",
     version="1.0.0",
     lifespan=lifespan,
 )

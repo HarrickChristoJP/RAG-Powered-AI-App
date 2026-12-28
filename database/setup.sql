@@ -29,7 +29,7 @@ CREATE TABLE IF NOT EXISTS documents (
 );
 
 -- 4. Document chunks table with pgvector embedding column
--- Dimension 1536 matches OpenAI text-embedding-3-small
+-- Dimension 1536 matches Gemini gemini-embedding-001 with output_dimensionality=1536
 CREATE TABLE IF NOT EXISTS document_chunks (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     document_id UUID NOT NULL REFERENCES documents(id) ON DELETE CASCADE,

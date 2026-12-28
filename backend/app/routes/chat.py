@@ -26,10 +26,10 @@ def chat(request: ChatRequest) -> ChatResponse:
             detail=f"Question exceeds the maximum length of {settings.max_question_length} characters.",
         )
 
-    if not settings.is_openai_configured:
+    if not settings.is_gemini_configured:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="AI provider is not configured. Please set OPENAI_API_KEY on the backend server.",
+            detail="AI provider (Gemini) is not configured. Please set GEMINI_API_KEY on the backend server.",
         )
 
     if not settings.is_database_configured:
@@ -50,13 +50,13 @@ def chat(request: ChatRequest) -> ChatResponse:
             detail="The knowledge base is temporarily unavailable. Please try again shortly.",
         ) from exc
     except EmbeddingError as exc:
-        logger.error("Chat failed during query embedding.")
+        logger.error("Chat failed during Gemini query embedding.")
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
             detail=str(exc),
         ) from exc
     except LLMGenerationError as exc:
-        logger.error("Chat failed during LLM generation.")
+        logger.error("Chat failed during Gemini generation.")
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
             detail=str(exc),

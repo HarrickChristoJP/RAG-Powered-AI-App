@@ -23,7 +23,8 @@ load_dotenv(PROJECT_ROOT / ".env", override=False)
 load_dotenv(BACKEND_DIR / ".env", override=False)
 
 ALLOWED_EXTENSIONS = {".pdf", ".docx", ".txt", ".md", ".csv"}
-EMBEDDING_DIMENSION = 1536  # text-embedding-3-small output dimension
+EMBEDDING_PROVIDER = "gemini"
+DEFAULT_EMBEDDING_DIMENSION = 1536  # Matches Supabase pgvector vector(1536) column
 
 
 def _parse_bool(value: str | None, default: bool = False) -> bool:
@@ -63,15 +64,23 @@ class Settings:
     app_env: str = field(default_factory=lambda: os.getenv("APP_ENV", "development").strip())
     log_level: str = field(default_factory=lambda: os.getenv("LOG_LEVEL", "INFO").strip().upper())
 
-    # OpenAI settings
-    openai_api_key: str = field(default_factory=lambda: os.getenv("OPENAI_API_KEY", "").strip())
-    openai_chat_model: str = field(
-        default_factory=lambda: os.getenv("OPENAI_CHAT_MODEL", "gpt-4o-mini").strip() or "gpt-4o-mini"
-    )
-    openai_embedding_model: str = field(
+    # Google Gemini API settings
+    gemini_api_key: str = field(default_factory=lambda: os.getenv("GEMINI_API_KEY", "").strip())
+    gemini_chat_model: str = field(
         default_factory=lambda: (
-            os.getenv("OPENAI_EMBEDDING_MODEL", "text-embedding-3-small").strip()
-            or "text-embedding-3-small"
+            os.getenv("GEMINI_CHAT_MODEL", "gemini-3.8-flash").strip() or "gemini-3.8-flash"
+        )
+    )
+    gemini_embedding_model: str = field(
+        default_factory=lambda: (
+            os.getenv("GEMINI_EMBEDDING_MODEL", "gemini-embedding-001").strip()
+            or "gemini-embedding-001"
+        )
+    )
+    gemini_embedding_dimension: int = field(
+        default_factory=lambda: _parse_int(
+            os.getenv("GEMINI_EMBEDDING_DIMENSION"),
+            DEFAULT_EMBEDDING_DIMENSION,
         )
     )
 
@@ -92,7 +101,7 @@ class Settings:
         default_factory=lambda: max(0, _parse_int(os.getenv("CHUNK_OVERLAP"), 150))
     )
     embedding_batch_size: int = field(
-        default_factory=lambda: max(1, min(256, _parse_int(os.getenv("EMBEDDING_BATCH_SIZE"), 64)))
+        default_factory=lambda: max(1, min(100, _parse_int(os.getenv("EMBEDDING_BATCH_SIZE"), 32)))
     )
 
     # Upload & chat limits
@@ -128,11 +137,11 @@ class Settings:
         return self.max_upload_size_mb * 1024 * 1024
 
     @property
-    def is_openai_configured(self) -> bool:
-        key = self.openai_api_key
+    def is_gemini_configured(self) -> bool:
+        key = self.gemini_api_key
         if not key:
             return False
-        placeholder_prefixes = ("your_openai", "sk-your", "placeholder", "replace_")
+        placeholder_prefixes = ("your_gemini", "your_api", "placeholder", "replace_")
         return not key.lower().startswith(placeholder_prefixes)
 
     @property

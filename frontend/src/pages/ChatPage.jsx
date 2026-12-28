@@ -312,10 +312,10 @@ export default function ChatPage() {
             <AlertCircle size={16} />
             <span>
               {!health.database_connected && !health.ai_provider_configured
-                ? 'Backend running in setup mode: configure DATABASE_URL (Supabase pgvector) and OPENAI_API_KEY in .env to enable indexing and grounded chat.'
+                ? 'Backend running in setup mode: configure DATABASE_URL (Supabase pgvector) and GEMINI_API_KEY in .env to enable indexing and grounded chat.'
                 : !health.database_connected
                   ? `Knowledge base unavailable: ${health.database_message}`
-                  : 'OPENAI_API_KEY is missing. Add your OpenAI API key to .env to enable embeddings and grounded answers.'}
+                  : 'GEMINI_API_KEY is missing. Add your Google Gemini API key to .env to enable embeddings and grounded answers.'}
             </span>
           </div>
         )}

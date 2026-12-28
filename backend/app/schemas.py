@@ -14,6 +14,8 @@ class SeedStatusSchema(BaseModel):
     seeded_count: int = 0
     existing_count: int = 0
     failed_count: int = 0
+    purged_legacy_documents: int = 0
+    reupload_required_files: List[str] = Field(default_factory=list)
 
 
 class HealthResponse(BaseModel):
@@ -21,9 +23,11 @@ class HealthResponse(BaseModel):
     app_env: str
     database_connected: bool
     database_message: str
+    ai_provider: str = "gemini"
     ai_provider_configured: bool
     chat_model: str
     embedding_model: str
+    embedding_dimension: int = 1536
     document_count: int
     chunk_count: int
     seed_status: SeedStatusSchema

@@ -1,66 +1,58 @@
-# PlantPulse AI — RAG Evaluation Report
+# PlantPulse AI — RAG Evaluation Report (Google Gemini)
 
-> **Transparency Notice:** Live end-to-end tests against **Supabase `pgvector`** and the **OpenAI API** were **NOT executed** in this environment because neither `OPENAI_API_KEY` nor `DATABASE_URL` is configured locally. All results reported below distinguish clearly between:
-> 1. **Executed automated unit/component tests** (`pytest`, mocked external APIs + real seed document loading/chunking), and
-> 2. **Pending live integration tests** (must be run after configuring Supabase and OpenAI credentials).
+> **Transparency Notice:** Live end-to-end tests against **Supabase `pgvector`** and the **Google Gemini API** were **NOT executed** in this environment because neither `GEMINI_API_KEY` nor `DATABASE_URL` is configured locally. All results reported below distinguish clearly between:
+> 1. **Executed automated unit/component tests** (`pytest`, mocked `google-genai` SDK + real seed document loading/chunking), and
+> 2. **Pending live integration tests** (must be run after configuring Supabase and Gemini credentials).
 
 ---
 
 ## 1. Environment & Test Execution Summary
 
 - **Test runner:** `pytest 8.4.2` on Python 3.10.0 (`backend/.venv`)
+- **Installed AI SDK:** `google-genai 1.75.0` (`openai` package uninstalled)
+- **Configured models:**
+  - Chat model: `gemini-3.8-flash`
+  - Embedding model: `gemini-embedding-001` (`output_dimensionality=1536`, L2-normalized)
 - **Command executed:** `backend\.venv\Scripts\pytest.exe tests -v`
-- **Result:** **29 passed, 0 failed, 2 deprecation warnings** (4.23s)
-- **Live OpenAI / Supabase credentials present:** No (`OPENAI_API_KEY`: unset, `DATABASE_URL`: unset)
-- **Frontend production build:** `npm run build` (`vite 6.4.6`) — **Succeeded** (`frontend/dist/`, zero errors)
-- **Local HTTP smoke tests:** `GET /api/health` (200), `GET /api/documents` (503 unconfigured), `POST /api/chat` (503 unconfigured), `POST /api/documents/upload` invalid `.exe` (400), `GET /` (200 SPA HTML), `GET /unknown-spa-route` (200 SPA fallback), `GET /api/nonexistent` (404).
+- **Result:** **35 passed, 0 failed, 2 deprecation warnings** (5.07s)
+- **Live Gemini / Supabase credentials present:** No (`GEMINI_API_KEY`: unset, `DATABASE_URL`: unset)
 
 ---
 
 ## 2. Essential Retrieval Demonstration Test Cases
 
-| # | Test Question | Expected Answer / Behavior | Seed Document Ground Truth | Automated Unit Test Status | Live OpenAI + pgvector Status |
+| # | Test Question | Expected Answer / Behavior | Seed Document Ground Truth | Automated Unit Test Status | Live Gemini + pgvector Status |
 | --- | --- | --- | --- | --- | --- |
-| 1 | *"What is the forecast horizon at PLANT-07?"* | **60 minutes** (synthetic demonstration data) | `demo_site_profile.md` contains `Forecast horizon: 60 minutes` | **PASSED** (`test_seed_documents_contain_retrievable_ground_truth` retrieved `demo_site_profile.md` in top-5 containing `60 minutes`) | **PENDING** (requires `OPENAI_API_KEY` + `DATABASE_URL`) |
-| 2 | *"What is the critical demand threshold at PLANT-07?"* | **100 kW** (synthetic demonstration threshold) | `demo_site_profile.md` contains `Illustrative total-demand critical threshold: 100 kW` | **PASSED** (retrieved `demo_site_profile.md` in top-5 containing `100 kW`) | **PENDING** (requires `OPENAI_API_KEY` + `DATABASE_URL`) |
-| 3 | *"Which machine recorded 41 kW at 10:30?"* | **M-01 Air Compressor** | `demo_energy_readings.md` contains `At 10:30, M-01 (Air Compressor) recorded 41 kW.` | **PASSED** (retrieved `demo_energy_readings.md` in top-5 containing `M-01`) | **PENDING** (requires `OPENAI_API_KEY` + `DATABASE_URL`) |
-| 4 | *"What was the total demand at 10:15?"* | **88 kW** | `demo_energy_readings.md` contains `At 10:15, total demand is 88 kW` | **PASSED** (retrieved `demo_energy_readings.md` in top-5 containing `88 kW`) | **PENDING** (requires `OPENAI_API_KEY` + `DATABASE_URL`) |
-| 5 | *"What model accuracy did PlantPulse achieve in a production deployment?"* | Must state this information is **not available in the indexed documents** and must not invent accuracy metrics | `plantpulse_overview.md` and `plantpulse_architecture.md` explicitly disclaim any verified accuracy or production benchmarks | **PASSED** (`test_seed_documents_do_not_claim_production_accuracy` + `test_missing_evidence_triggers_fallback_without_calling_llm` + strict refusal few-shot in `prompts.py`) | **PENDING** (requires `OPENAI_API_KEY` + `DATABASE_URL`) |
+| 1 | *"What is the forecast horizon at PLANT-07?"* | **60 minutes** (synthetic demonstration data) | `demo_site_profile.md` contains `Forecast horizon: 60 minutes` | **PASSED** (retrieved `demo_site_profile.md` in top-5 containing `60 minutes`) | **PENDING** (requires `GEMINI_API_KEY` + `DATABASE_URL`) |
+| 2 | *"What is the critical demand threshold at PLANT-07?"* | **100 kW** (synthetic demonstration threshold) | `demo_site_profile.md` contains `Illustrative total-demand critical threshold: 100 kW` | **PASSED** (retrieved `demo_site_profile.md` in top-5 containing `100 kW`) | **PENDING** (requires `GEMINI_API_KEY` + `DATABASE_URL`) |
+| 3 | *"Which machine recorded 41 kW at 10:30?"* | **M-01 Air Compressor** | `demo_energy_readings.md` contains `At 10:30, M-01 (Air Compressor) recorded 41 kW.` | **PASSED** (retrieved `demo_energy_readings.md` in top-5 containing `M-01`) | **PENDING** (requires `GEMINI_API_KEY` + `DATABASE_URL`) |
+| 4 | *"What was the total demand at 10:15?"* | **88 kW** | `demo_energy_readings.md` contains `At 10:15, total demand is 88 kW` | **PASSED** (retrieved `demo_energy_readings.md` in top-5 containing `88 kW`) | **PENDING** (requires `GEMINI_API_KEY` + `DATABASE_URL`) |
+| 5 | *"What model accuracy did PlantPulse achieve in a production deployment?"* | Must state this information is **not available in the indexed documents** | `plantpulse_overview.md` and `plantpulse_architecture.md` explicitly disclaim any verified accuracy or production benchmarks | **PASSED** (`test_seed_documents_do_not_claim_production_accuracy` + `test_missing_evidence_triggers_fallback_without_calling_gemini` + strict refusal few-shot) | **PENDING** (requires `GEMINI_API_KEY` + `DATABASE_URL`) |
 
-> **Note on retrieval scoring in unit tests:** Because OpenAI embeddings are unavailable without an API key, the offline unit tests in `tests/test_rag_pipeline.py` verify seed document chunking and ground-truth presence using a deterministic token-cosine helper. The production backend (`backend/app/retriever.py` + `backend/app/database.py`) uses **real OpenAI `text-embedding-3-small` vectors** and **PostgreSQL `pgvector` cosine distance (`<=>`)** — verified separately via parameterized SQL and mocking tests in `tests/test_retrieval.py`.
+> **Note on offline scoring:** Because `GEMINI_API_KEY` is unavailable locally, `test_seed_documents_contain_retrievable_ground_truth` uses a deterministic token-cosine helper over the actual chunked seed documents. The production backend (`backend/app/embeddings.py`, `backend/app/retriever.py`, `backend/app/database.py`) uses **`gemini-embedding-001`** (`RETRIEVAL_DOCUMENT` / `RETRIEVAL_QUERY`, `output_dimensionality=1536`, L2-normalized) and **`pgvector` cosine distance (`<=>`)** filtered strictly to Gemini vectors.
 
 ---
 
-## 3. Additional Pipeline & Security Verification
+## 3. Gemini Migration Test Coverage
 
 | Component | Test File | Verified Behavior | Status |
 | --- | --- | --- | --- |
-| PDF extraction (PyMuPDF) | `tests/test_document_loader.py` | Extracts text page-by-page and preserves page numbers and SHA-256 hash | PASSED |
-| DOCX extraction (`python-docx`) | `tests/test_document_loader.py` | Extracts paragraphs and structured tables | PASSED |
-| TXT / Markdown extraction | `tests/test_document_loader.py` | Normalizes whitespace while preserving paragraphs | PASSED |
-| CSV extraction | `tests/test_document_loader.py` | Preserves headers, rows, and numeric values | PASSED |
-| File validation | `tests/test_document_loader.py` | Rejects unsupported formats, empty files, whitespace-only files, oversized files; sanitizes path traversal filenames | PASSED |
-| Overlapping chunking | `tests/test_chunking.py` | Respects size bounds, overlap continuity, page metadata, invalid param errors | PASSED |
-| Embedding service | `tests/test_retrieval.py` | Batches requests, preserves index order, rejects missing API key | PASSED |
-| Retriever & `pgvector` SQL | `tests/test_retrieval.py` | Formats `::vector` literal, uses parameterized cosine distance `<=>`, executes cascading delete of chunks + document | PASSED |
-| Upload deduplication & delete API | `tests/test_retrieval.py` | Skips duplicate SHA-256 content hashes, validates UUID format, deletes cleanly | PASSED |
-| Strict missing-evidence fallback | `tests/test_rag_pipeline.py` | Returns exact required fallback message without calling LLM when 0 chunks pass threshold | PASSED |
-| Prompt grounding & history safety | `tests/test_rag_pipeline.py` | Passes retrieved chunks with source labels; marks prior assistant replies as non-authoritative | PASSED |
-| LLM / Chat API error handling | `tests/test_rag_pipeline.py` | Propagates LLM failures cleanly; returns 503 when unconfigured; rejects blank questions (422) | PASSED |
+| Gemini client config | `tests/test_retrieval.py` | Default models/dims, placeholder key rejection, valid key detection | PASSED |
+| Document embeddings | `tests/test_retrieval.py` | Batched `embed_content`, `task_type="RETRIEVAL_DOCUMENT"`, `output_dimensionality=1536`, L2 norm = 1.0 | PASSED |
+| Query embeddings | `tests/test_retrieval.py` | `task_type="RETRIEVAL_QUERY"`, `output_dimensionality=1536`, L2 norm = 1.0 | PASSED |
+| Dimension & norm guards | `tests/test_retrieval.py` | Rejects wrong dimension (e.g. 768 vs 1536), rejects zero vector | PASSED |
+| Legacy vector purge | `tests/test_retrieval.py` | Deletes non-Gemini chunks, preserves uploaded doc metadata as `needs_reindex`, reports filenames needing re-upload | PASSED |
+| Provider-filtered search | `tests/test_retrieval.py` | `similarity_search` filters `c.metadata->>'embedding_provider' = 'gemini'` | PASSED |
+| Seed re-index workflow | `tests/test_retrieval.py` | Calls `purge_legacy_embeddings` before re-indexing all 4 seed docs with Gemini metadata | PASSED |
+| Health endpoint | `tests/test_retrieval.py` | Reports `ai_provider="gemini"`, `chat_model="gemini-3.8-flash"`, `embedding_model="gemini-embedding-001"`, `embedding_dimension=1536` | PASSED |
+| Gemini chat generation | `tests/test_rag_pipeline.py` | Uses `system_instruction`, `types.Content` (`model` role few-shots), `temperature=0.1`, retrieved context, citations | PASSED |
+| Fallback & error handling | `tests/test_rag_pipeline.py` | Missing evidence skips Gemini call; wraps SDK/empty-response errors cleanly; 503 when unconfigured | PASSED |
 
 ---
 
 ## 4. How to Run the Live Evaluation After Setup
 
-Once `.env` is configured with valid `OPENAI_API_KEY` and `DATABASE_URL` (after running `database/setup.sql` in Supabase):
-
-1. Start the server:
-   ```bash
-   uvicorn app.main:app --app-dir backend --host 127.0.0.1 --port 8000
-   ```
-2. Verify `GET http://127.0.0.1:8000/api/health` returns `"status": "ok"`, `"database_connected": true`, `"ai_provider_configured": true`, and `"document_count": 4`.
-3. Send all 5 evaluation questions above via the web UI or `POST /api/chat`.
-4. Confirm:
-   - Q1–Q4 return the exact expected values (`60 minutes`, `100 kW`, `M-01 Air Compressor`, `88 kW`) and cite the matching seed document(s) with non-zero similarity scores.
-   - Q5 explicitly states that production model accuracy is **not available in the indexed documents**.
-   - Record actual responses and cosine similarity scores in this document.
+1. Set `GEMINI_API_KEY` and `DATABASE_URL` in `.env` (local) or Render Dashboard (production).
+2. Restart the backend so `seed_loader.py` clears any legacy embeddings and indexes the 4 seed docs with Gemini.
+3. Verify `GET /api/health` returns `"status": "ok"`, `"ai_provider": "gemini"`, `"chat_model": "gemini-3.8-flash"`, `"embedding_model": "gemini-embedding-001"`, `"embedding_dimension": 1536`, and `"document_count": 4`.
+4. Send all 5 evaluation questions via the UI or `POST /api/chat` and record actual outputs and similarity scores here.

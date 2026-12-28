@@ -1,4 +1,4 @@
-"""Automated tests for the RAG pipeline, fallback behavior, and chat API."""
+"""Automated tests for the Gemini RAG pipeline, fallback behavior, and chat API."""
 
 from __future__ import annotations
 
@@ -21,7 +21,7 @@ from app.config import Settings
 from app.document_loader import load_document_from_path
 from app.main import app
 from app.models import RetrievedChunk
-from app.prompts import NO_EVIDENCE_FALLBACK
+from app.prompts import NO_EVIDENCE_FALLBACK, SYSTEM_PROMPT
 from app.rag_pipeline import LLMGenerationError, RAGPipeline
 from app.routes import chat as chat_route
 from app.schemas import ConversationMessage
@@ -30,7 +30,7 @@ SEED_DIR = BACKEND_DIR / "seed_docs"
 
 
 def _token_cosine(a: str, b: str) -> float:
-    """Simple deterministic bag-of-words cosine helper for unit-testing retrieval wiring."""
+    """Simple deterministic bag-of-words cosine helper for offline seed-doc checks."""
     tokens_a = re.findall(r"[a-z0-9\-]+", a.lower())
     tokens_b = re.findall(r"[a-z0-9\-]+", b.lower())
     vocab = set(tokens_a) | set(tokens_b)
@@ -65,36 +65,36 @@ def _load_seed_chunks() -> list[RetrievedChunk]:
     return all_chunks
 
 
-def _mock_openai_chat(response_text: str) -> MagicMock:
+def _mock_gemini_chat(response_text: str) -> MagicMock:
     client = MagicMock()
-    client.chat.completions.create.return_value = SimpleNamespace(
-        choices=[SimpleNamespace(message=SimpleNamespace(content=response_text))]
-    )
+    client.models.generate_content.return_value = SimpleNamespace(text=response_text)
     return client
 
 
-def test_missing_evidence_triggers_fallback_without_calling_llm() -> None:
+def test_missing_evidence_triggers_fallback_without_calling_gemini() -> None:
     retriever_mock = MagicMock()
     retriever_mock.retrieve.return_value = []
-    openai_mock = _mock_openai_chat("Should never be called.")
+    gemini_mock = _mock_gemini_chat("Should never be called.")
 
     pipeline = RAGPipeline(
         retriever_service=retriever_mock,
-        config=Settings(openai_api_key="sk-test-valid"),
-        openai_client=openai_mock,
+        config=Settings(gemini_api_key="AIzaSyFakeTestKey"),
+        gemini_client=gemini_mock,
     )
     res = pipeline.answer_question("What is the weather in Tokyo tomorrow?")
 
     retriever_mock.retrieve.assert_called_once()
-    openai_mock.chat.completions.create.assert_not_called()
+    gemini_mock.models.generate_content.assert_not_called()
     assert res.answer == NO_EVIDENCE_FALLBACK
     assert res.sources == []
     assert res.source_filenames == []
     assert res.retrieval.fallback_triggered is True
     assert res.retrieval.chunks_retrieved == 0
+    assert res.retrieval.chat_model == "gemini-3.8-flash"
+    assert res.retrieval.embedding_model == "gemini-embedding-001"
 
 
-def test_rag_pipeline_passes_retrieved_context_and_returns_citations() -> None:
+def test_rag_pipeline_uses_gemini_system_instruction_contents_and_citations() -> None:
     chunks = [
         RetrievedChunk(
             chunk_id="c-1",
@@ -108,12 +108,16 @@ def test_rag_pipeline_passes_retrieved_context_and_returns_citations() -> None:
     ]
     retriever_mock = MagicMock()
     retriever_mock.retrieve.return_value = chunks
-    openai_mock = _mock_openai_chat("The forecast horizon at PLANT-07 is 60 minutes.")
+    gemini_mock = _mock_gemini_chat("The forecast horizon at PLANT-07 is 60 minutes.")
 
     pipeline = RAGPipeline(
         retriever_service=retriever_mock,
-        config=Settings(openai_api_key="sk-test-valid", openai_chat_model="gpt-4o-mini"),
-        openai_client=openai_mock,
+        config=Settings(
+            gemini_api_key="AIzaSyFakeTestKey",
+            gemini_chat_model="gemini-3.8-flash",
+            gemini_embedding_model="gemini-embedding-001",
+        ),
+        gemini_client=gemini_mock,
     )
     history = [
         ConversationMessage(role="user", content="Tell me about PLANT-07."),
@@ -127,14 +131,23 @@ def test_rag_pipeline_passes_retrieved_context_and_returns_citations() -> None:
     assert res.sources[0].similarity == pytest.approx(0.89)
     assert res.retrieval.fallback_triggered is False
     assert res.retrieval.chunks_retrieved == 1
+    assert res.retrieval.chat_model == "gemini-3.8-flash"
+    assert res.retrieval.embedding_model == "gemini-embedding-001"
 
-    # Verify prompt sent to OpenAI actually contained retrieved text & untrusted data warning
-    sent_messages = openai_mock.chat.completions.create.call_args.kwargs["messages"]
-    assert any("Forecast horizon: 60 minutes" in m["content"] for m in sent_messages)
-    assert any("Previous assistant replies are NOT factual sources" in m["content"] for m in sent_messages)
+    # Verify Gemini generate_content call preserved system_instruction, few-shots, history, & context
+    call_kwargs = gemini_mock.models.generate_content.call_args.kwargs
+    assert call_kwargs["model"] == "gemini-3.8-flash"
+    assert call_kwargs["config"].system_instruction == SYSTEM_PROMPT
+    assert call_kwargs["config"].temperature == 0.1
+
+    sent_contents = call_kwargs["contents"]
+    assert any(c.role == "model" for c in sent_contents)  # few-shot assistant mapped to model role
+    last_user_text = sent_contents[-1].parts[0].text
+    assert "Forecast horizon: 60 minutes" in last_user_text
+    assert "Previous assistant replies are NOT factual sources" in last_user_text
 
 
-def test_llm_error_propagates_cleanly() -> None:
+def test_gemini_error_and_empty_response_propagate_cleanly() -> None:
     retriever_mock = MagicMock()
     retriever_mock.retrieve.return_value = [
         RetrievedChunk(
@@ -147,24 +160,33 @@ def test_llm_error_propagates_cleanly() -> None:
             similarity=0.8,
         )
     ]
-    openai_mock = MagicMock()
-    openai_mock.chat.completions.create.side_effect = RuntimeError("Upstream timeout")
 
+    failing_client = MagicMock()
+    failing_client.models.generate_content.side_effect = RuntimeError("Upstream timeout")
     pipeline = RAGPipeline(
         retriever_service=retriever_mock,
-        config=Settings(openai_api_key="sk-test-valid"),
-        openai_client=openai_mock,
+        config=Settings(gemini_api_key="AIzaSyFakeTestKey"),
+        gemini_client=failing_client,
     )
     with pytest.raises(LLMGenerationError):
         pipeline.answer_question("What is PlantPulse?")
 
+    empty_client = _mock_gemini_chat("   ")
+    pipeline_empty = RAGPipeline(
+        retriever_service=retriever_mock,
+        config=Settings(gemini_api_key="AIzaSyFakeTestKey"),
+        gemini_client=empty_client,
+    )
+    with pytest.raises(LLMGenerationError, match="empty response"):
+        pipeline_empty.answer_question("What is PlantPulse?")
 
-def test_chat_endpoint_returns_503_when_unconfigured(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(chat_route, "settings", Settings(openai_api_key="", database_url=""))
+
+def test_chat_endpoint_returns_503_when_gemini_unconfigured(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(chat_route, "settings", Settings(gemini_api_key="", database_url=""))
     client = TestClient(app)
     res = client.post("/api/chat", json={"question": "What is PlantPulse?"})
     assert res.status_code == 503
-    assert "OPENAI_API_KEY" in res.json()["detail"]
+    assert "GEMINI_API_KEY" in res.json()["detail"]
 
 
 def test_chat_endpoint_rejects_blank_question() -> None:

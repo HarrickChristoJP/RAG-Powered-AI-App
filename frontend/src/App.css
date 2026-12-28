@@ -434,6 +434,11 @@ input {
   color: var(--accent-teal);
 }
 
+.badge.warn {
+  background: var(--accent-amber-dim);
+  color: var(--accent-amber);
+}
+
 .icon-btn {
   display: inline-flex;
   align-items: center;

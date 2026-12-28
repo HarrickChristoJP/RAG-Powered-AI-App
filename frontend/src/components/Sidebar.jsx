@@ -215,7 +215,7 @@ export default function Sidebar({
             </div>
           ) : documents.length === 0 ? (
             <div className="sidebar-empty">
-              <span>No documents indexed yet. Upload a file or configure Supabase + OpenAI to load the seed knowledge base.</span>
+              <span>No documents indexed yet. Upload a file or configure Supabase + Gemini to load the seed knowledge base.</span>
             </div>
           ) : (
             <ul className="doc-list">
@@ -233,7 +233,16 @@ export default function Sidebar({
                         <div className="doc-details">
                           <span className="badge subtle">{doc.file_type.toUpperCase()}</span>
                           {doc.is_seed && <span className="badge seed">Seed</span>}
-                          <span>{doc.chunk_count} chunks</span>
+                          {doc.status === 'needs_reindex' ? (
+                            <span
+                              className="badge warn"
+                              title={doc.metadata?.reindex_reason || 'Please re-upload this document to generate Gemini embeddings.'}
+                            >
+                              Re-upload required
+                            </span>
+                          ) : (
+                            <span>{doc.chunk_count} chunks</span>
+                          )}
                           {doc.page_count ? <span>· {doc.page_count}p</span> : null}
                           <span>· {formatBytes(doc.file_size_bytes)}</span>
                         </div>
@@ -299,7 +308,7 @@ export default function Sidebar({
               <div className="status-row">
                 <span>AI Provider</span>
                 <span className={aiConfigured ? 'text-teal' : 'text-amber'}>
-                  {aiConfigured ? 'Configured' : 'Missing Key'}
+                  {aiConfigured ? 'Gemini (Configured)' : 'Gemini (Missing Key)'}
                 </span>
               </div>
               {health?.chat_model && (
@@ -311,7 +320,10 @@ export default function Sidebar({
               {health?.embedding_model && (
                 <div className="status-row">
                   <span>Embeddings</span>
-                  <span className="mono">{health.embedding_model}</span>
+                  <span className="mono">
+                    {health.embedding_model}
+                    {health.embedding_dimension ? ` (${health.embedding_dimension}d)` : ''}
+                  </span>
                 </div>
               )}
             </div>
@@ -323,6 +335,11 @@ export default function Sidebar({
                   <span className={`seed-state ${seedStatus.state}`}>{seedStatus.state}</span>
                 </div>
                 <p className="seed-message">{seedStatus.message}</p>
+                {Array.isArray(seedStatus.reupload_required_files) && seedStatus.reupload_required_files.length > 0 && (
+                  <p className="seed-message text-amber">
+                    Re-upload needed: {seedStatus.reupload_required_files.join(', ')}
+                  </p>
+                )}
                 {(seedStatus.state === 'error' || seedStatus.state === 'partial' || (seedStatus.state === 'skipped' && ragReady)) && (
                   <button
                     type="button"
@@ -344,7 +361,7 @@ export default function Sidebar({
               <span>About</span>
             </div>
             <p>
-              PlantPulse AI answers questions using OpenAI embeddings and Supabase pgvector
+              PlantPulse AI answers questions using Google Gemini embeddings and Supabase pgvector
               similarity search. Every response is grounded strictly in retrieved documents.
             </p>
           </div>

@@ -9,7 +9,7 @@ from typing import Optional
 from fastapi import APIRouter, File, Form, HTTPException, UploadFile, status
 
 from app.chunking import chunk_pages
-from app.config import settings
+from app.config import EMBEDDING_PROVIDER, settings
 from app.database import DatabaseError, db
 from app.document_loader import DocumentValidationError, load_document_from_bytes
 from app.embeddings import EmbeddingError, embedding_service
@@ -21,7 +21,7 @@ from app.schemas import (
     DocumentUploadResponse,
     SeedTriggerResponse,
 )
-from app.seed_loader import run_seed_indexing
+from app.seed_loader import _matches_active_embedding, run_seed_indexing
 
 logger = logging.getLogger(__name__)
 
@@ -90,24 +90,33 @@ async def upload_document(
     except DocumentValidationError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
+    embedding_meta = {
+        "embedding_provider": EMBEDDING_PROVIDER,
+        "embedding_model": settings.gemini_embedding_model,
+        "embedding_dimension": settings.gemini_embedding_dimension,
+    }
+
     try:
-        # Check for exact duplicate by SHA-256 content hash
+        # Check for exact duplicate by SHA-256 content hash ONLY if already indexed with Gemini
         existing_by_hash = db.get_document_by_hash(loaded.file_hash)
-        if existing_by_hash is not None:
+        if existing_by_hash is not None and _matches_active_embedding(existing_by_hash, settings):
             return DocumentUploadResponse(
                 status="duplicate",
                 message=(
                     f"'{existing_by_hash.filename}' has identical content and is already indexed "
-                    f"({existing_by_hash.chunk_count} chunks)."
+                    f"with Gemini ({existing_by_hash.chunk_count} chunks)."
                 ),
                 document=_to_response(existing_by_hash),
             )
 
-        # If a document with the same filename exists, replace its record and chunks atomically
+        # Replace existing document record cleanly (handles both re-uploads and legacy needs_reindex rows)
         replace_id: Optional[str] = None
-        existing_by_name = db.get_document_by_filename(loaded.filename)
-        if existing_by_name is not None and (replace or existing_by_name.filename == loaded.filename):
-            replace_id = existing_by_name.id
+        if existing_by_hash is not None:
+            replace_id = existing_by_hash.id
+        else:
+            existing_by_name = db.get_document_by_filename(loaded.filename)
+            if existing_by_name is not None and (replace or existing_by_name.filename == loaded.filename):
+                replace_id = existing_by_name.id
 
         # Chunk the extracted text
         chunks = chunk_pages(
@@ -116,6 +125,7 @@ async def upload_document(
             file_type=loaded.file_type,
             chunk_size=settings.chunk_size,
             chunk_overlap=settings.chunk_overlap,
+            extra_metadata=embedding_meta,
         )
         if not chunks:
             raise HTTPException(
@@ -123,10 +133,10 @@ async def upload_document(
                 detail="Document produced no indexable text chunks.",
             )
 
-        # Generate embeddings in batches
+        # Generate normalized Gemini document embeddings in batches
         embeddings = embedding_service.embed_texts([chunk.content for chunk in chunks])
 
-        # Persist atomically
+        # Persist atomically with provider/model/dimension metadata
         saved = db.save_document_with_chunks(
             filename=loaded.filename,
             file_type=loaded.file_type,
@@ -136,7 +146,7 @@ async def upload_document(
             chunks=chunks,
             embeddings=embeddings,
             is_seed=False,
-            metadata=loaded.metadata,
+            metadata={**loaded.metadata, **embedding_meta},
             replace_document_id=replace_id,
         )
     except HTTPException:

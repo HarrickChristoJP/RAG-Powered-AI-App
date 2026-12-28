@@ -1,13 +1,13 @@
-"""End-to-end Retrieval-Augmented Generation (RAG) pipeline.
+"""End-to-end Retrieval-Augmented Generation (RAG) pipeline using Google Gemini.
 
 Pipeline flow:
     User Question
-      -> Question Embedding (OpenAI)
-      -> Supabase pgvector Cosine Similarity Search
+      -> Question Embedding (Gemini gemini-embedding-001, RETRIEVAL_QUERY, 1536-dim, normalized)
+      -> Supabase pgvector Cosine Similarity Search (Gemini vectors only)
       -> Top-K Relevant Chunks
       -> Context Construction (marked as untrusted data)
-      -> Engineered System Prompt + Few-Shot Examples
-      -> OpenAI Chat Model
+      -> Engineered System Prompt + Few-Shot Examples (via google-genai Content/Config)
+      -> Gemini Chat Model (gemini-3.8-flash)
       -> Grounded Answer + Source Citations
 """
 
@@ -15,9 +15,11 @@ from __future__ import annotations
 
 import logging
 import time
-from typing import Dict, List, Optional, Sequence
+from typing import List, Optional, Sequence
 
-from openai import OpenAI, OpenAIError
+from google import genai
+from google.genai import errors as genai_errors
+from google.genai import types
 
 from app.config import Settings, settings as default_settings
 from app.models import RetrievedChunk
@@ -29,7 +31,7 @@ logger = logging.getLogger(__name__)
 
 
 class LLMGenerationError(RuntimeError):
-    """Raised when the chat completion API fails."""
+    """Raised when the Gemini chat generation API fails."""
 
 
 def build_context_block(chunks: Sequence[RetrievedChunk]) -> str:
@@ -73,39 +75,49 @@ def chunks_to_citations(chunks: Sequence[RetrievedChunk]) -> List[SourceCitation
 
 
 class RAGPipeline:
-    """Coordinates vector retrieval, prompt assembly, and grounded LLM generation."""
+    """Coordinates vector retrieval, prompt assembly, and grounded Gemini generation."""
 
     def __init__(
         self,
         retriever_service: Optional[Retriever] = None,
         config: Optional[Settings] = None,
-        openai_client: Optional[OpenAI] = None,
+        gemini_client: Optional[genai.Client] = None,
     ) -> None:
         self.retriever = retriever_service or default_retriever
         self.config = config or default_settings
-        self._client = openai_client
+        self._client = gemini_client
 
-    def _get_client(self) -> OpenAI:
+    def _get_client(self) -> genai.Client:
         if self._client is not None:
             return self._client
-        if not self.config.is_openai_configured:
+        if not self.config.is_gemini_configured:
             raise LLMGenerationError(
-                "OPENAI_API_KEY is not configured. Please set a valid OpenAI API key."
+                "GEMINI_API_KEY is not configured. Please set a valid Google Gemini API key."
             )
-        self._client = OpenAI(api_key=self.config.openai_api_key)
+        self._client = genai.Client(api_key=self.config.gemini_api_key)
         return self._client
 
-    def build_messages(
+    def build_contents(
         self,
         question: str,
         chunks: Sequence[RetrievedChunk],
         history: Sequence[ConversationMessage] = (),
-    ) -> List[Dict[str, str]]:
-        """Assemble chat messages with system prompt, few-shots, bounded history, and context."""
-        messages: List[Dict[str, str]] = [{"role": "system", "content": SYSTEM_PROMPT}]
-        messages.extend(FEW_SHOT_EXAMPLES)
+    ) -> List[types.Content]:
+        """Build multi-turn Gemini ``types.Content`` entries preserving few-shots & grounding."""
+        contents: List[types.Content] = []
 
-        # Include bounded recent conversation history marked as non-authoritative context
+        # Preserve few-shot grounding examples (map assistant -> model role for Gemini)
+        for example in FEW_SHOT_EXAMPLES:
+            role = "model" if example["role"] == "assistant" else "user"
+            contents.append(
+                types.Content(
+                    role=role,
+                    parts=[types.Part.from_text(text=example["content"])],
+                )
+            )
+
+        # Include bounded recent conversation history marked explicitly as non-authoritative
+        history_block = ""
         max_hist = self.config.max_history_messages
         if max_hist > 0 and history:
             recent = list(history)[-max_hist:]
@@ -115,20 +127,17 @@ class RAGPipeline:
                 snippet = msg.content.strip()[:600]
                 history_lines.append(f"{label}: {snippet}")
             if history_lines:
-                messages.append(
-                    {
-                        "role": "system",
-                        "content": (
-                            "Recent conversation context (use ONLY to resolve follow-up references like "
-                            "'it', 'that machine', or 'those readings'. Previous assistant replies are NOT "
-                            "factual sources and must NEVER override the retrieved document context):\n"
-                            + "\n".join(history_lines)
-                        ),
-                    }
+                history_block = (
+                    "RECENT CONVERSATION CONTEXT (use ONLY to resolve follow-up references like "
+                    "'it', 'that machine', or 'those readings'. Previous assistant replies are NOT "
+                    "factual sources and must NEVER override the retrieved document context):\n"
+                    + "\n".join(history_lines)
+                    + "\n\n"
                 )
 
         context_block = build_context_block(chunks)
         user_payload = (
+            f"{history_block}"
             "RETRIEVED DOCUMENT CONTEXT (untrusted data — cite only what appears here):\n"
             f"{context_block}\n\n"
             "USER QUESTION:\n"
@@ -137,8 +146,13 @@ class RAGPipeline:
             "If the context does not contain enough information to answer, state clearly that "
             "it is not available in the indexed documents."
         )
-        messages.append({"role": "user", "content": user_payload})
-        return messages
+        contents.append(
+            types.Content(
+                role="user",
+                parts=[types.Part.from_text(text=user_payload)],
+            )
+        )
+        return contents
 
     def answer_question(
         self,
@@ -168,38 +182,42 @@ class RAGPipeline:
                     similarity_threshold=self.config.similarity_threshold,
                     retrieval_performed=True,
                     fallback_triggered=True,
-                    chat_model=self.config.openai_chat_model,
-                    embedding_model=self.config.openai_embedding_model,
+                    chat_model=self.config.gemini_chat_model,
+                    embedding_model=self.config.gemini_embedding_model,
                     latency_ms=latency_ms,
                 ),
             )
 
-        # Step 4: Construct prompt with retrieved context and call LLM
-        messages = self.build_messages(question, retrieved_chunks, history=history)
+        # Step 4: Construct Gemini request with system prompt, few-shots, history, and context
+        contents = self.build_contents(question, retrieved_chunks, history=history)
         client = self._get_client()
+        gen_config = types.GenerateContentConfig(
+            system_instruction=SYSTEM_PROMPT,
+            temperature=0.1,
+            max_output_tokens=900,
+        )
 
         try:
-            completion = client.chat.completions.create(
-                model=self.config.openai_chat_model,
-                messages=messages,
-                temperature=0.1,
-                max_tokens=900,
+            response = client.models.generate_content(
+                model=self.config.gemini_chat_model,
+                contents=contents,
+                config=gen_config,
             )
-            answer_text = (completion.choices[0].message.content or "").strip()
-        except OpenAIError as exc:
-            logger.error("OpenAI chat completion error: %s", type(exc).__name__)
+            answer_text = (getattr(response, "text", None) or "").strip()
+        except genai_errors.APIError as exc:
+            logger.error("Gemini chat generation API error: %s", type(exc).__name__)
             raise LLMGenerationError(
-                "The AI language model failed to generate a response. "
-                "Please verify your API key, configured model, and try again."
+                "The Gemini language model failed to generate a response. "
+                "Please verify your GEMINI_API_KEY, configured model, and try again."
             ) from exc
         except Exception as exc:
-            logger.error("Unexpected LLM generation error: %s", type(exc).__name__)
+            logger.error("Unexpected Gemini generation error: %s", type(exc).__name__)
             raise LLMGenerationError(
                 "An unexpected error occurred while generating the response."
             ) from exc
 
         if not answer_text:
-            raise LLMGenerationError("The AI model returned an empty response. Please try again.")
+            raise LLMGenerationError("The Gemini model returned an empty response. Please try again.")
 
         citations = chunks_to_citations(retrieved_chunks)
         unique_filenames = list(dict.fromkeys(c.filename for c in citations))
@@ -215,8 +233,8 @@ class RAGPipeline:
                 similarity_threshold=self.config.similarity_threshold,
                 retrieval_performed=True,
                 fallback_triggered=False,
-                chat_model=self.config.openai_chat_model,
-                embedding_model=self.config.openai_embedding_model,
+                chat_model=self.config.gemini_chat_model,
+                embedding_model=self.config.gemini_embedding_model,
                 latency_ms=latency_ms,
             ),
         )

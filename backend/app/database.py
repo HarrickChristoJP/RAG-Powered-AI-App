@@ -347,16 +347,149 @@ class DatabaseManager:
                 row = cur.fetchone()
         return self._row_to_document(dict(row)) if row else None
 
+    def find_mismatched_embedding_documents(
+        self,
+        *,
+        embedding_provider: str,
+        embedding_model: str,
+        embedding_dimension: int,
+    ) -> List[DocumentRecord]:
+        """Return documents whose stored embedding metadata does not match the active model.
+
+        This detects legacy OpenAI-indexed documents (missing ``embedding_provider``)
+        as well as incomplete or different-model indexing records.
+        """
+        query = """
+            SELECT
+                id, filename, file_type, file_hash, file_size_bytes,
+                page_count, chunk_count, status, is_seed, metadata,
+                created_at, updated_at
+            FROM documents
+            WHERE (metadata->>'embedding_provider') IS DISTINCT FROM %s
+               OR (metadata->>'embedding_model') IS DISTINCT FROM %s
+               OR (metadata->>'embedding_dimension') IS DISTINCT FROM %s
+               OR status <> 'indexed'
+            ORDER BY is_seed DESC, filename ASC
+        """
+        with self.connection() as conn:
+            with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
+                cur.execute(
+                    query,
+                    (embedding_provider, embedding_model, str(int(embedding_dimension))),
+                )
+                rows = cur.fetchall()
+        return [self._row_to_document(dict(row)) for row in rows]
+
+    def purge_legacy_embeddings(
+        self,
+        *,
+        embedding_provider: str,
+        embedding_model: str,
+        embedding_dimension: int,
+    ) -> Tuple[int, List[str]]:
+        """Delete all chunks not matching the active embedding provider/model/dimension.
+
+        Preserves ``documents`` metadata rows so uploaded filenames remain visible:
+        - Seed documents are marked ``needs_reindex`` and immediately re-indexed from disk.
+        - Uploaded (non-seed) documents are marked ``needs_reindex`` with ``chunk_count = 0``
+          so the UI clearly identifies which files need to be uploaded again.
+
+        Returns ``(purged_document_count, uploaded_filenames_needing_reupload)``.
+        """
+        dim_str = str(int(embedding_dimension))
+        reupload_files: List[str] = []
+        purged_doc_count = 0
+
+        with self.connection() as conn:
+            with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
+                # 1. Remove any chunk vectors whose own metadata doesn't match Gemini
+                cur.execute(
+                    """
+                    DELETE FROM document_chunks
+                    WHERE (metadata->>'embedding_provider') IS DISTINCT FROM %s
+                       OR (metadata->>'embedding_model') IS DISTINCT FROM %s
+                       OR (metadata->>'embedding_dimension') IS DISTINCT FROM %s
+                    """,
+                    (embedding_provider, embedding_model, dim_str),
+                )
+
+                # 2. Identify mismatched documents (including legacy OpenAI or incomplete rows)
+                cur.execute(
+                    """
+                    SELECT id, filename, is_seed, status, chunk_count
+                    FROM documents
+                    WHERE (metadata->>'embedding_provider') IS DISTINCT FROM %s
+                       OR (metadata->>'embedding_model') IS DISTINCT FROM %s
+                       OR (metadata->>'embedding_dimension') IS DISTINCT FROM %s
+                    """,
+                    (embedding_provider, embedding_model, dim_str),
+                )
+                mismatched_docs = cur.fetchall()
+
+                for row in mismatched_docs:
+                    doc_id = str(row["id"])
+                    is_seed = bool(row["is_seed"])
+                    # Ensure zero vectors remain for this document
+                    cur.execute(
+                        "DELETE FROM document_chunks WHERE document_id = %s",
+                        (doc_id,),
+                    )
+                    reason = (
+                        "Seed document queued for Gemini re-indexing."
+                        if is_seed
+                        else "Previous OpenAI/legacy embeddings were cleared during migration to Gemini. Please re-upload this file to re-index."
+                    )
+                    patch = json.dumps({"reindex_reason": reason})
+                    cur.execute(
+                        """
+                        UPDATE documents
+                        SET
+                            status = 'needs_reindex',
+                            chunk_count = 0,
+                            metadata = COALESCE(metadata, '{}'::jsonb) || %s::jsonb,
+                            updated_at = NOW()
+                        WHERE id = %s
+                        """,
+                        (patch, doc_id),
+                    )
+                    purged_doc_count += 1
+                    if not is_seed:
+                        reupload_files.append(row["filename"])
+
+        return purged_doc_count, reupload_files
+
     def similarity_search(
         self,
         query_embedding: Sequence[float],
         *,
         top_k: int = 5,
         similarity_threshold: float = 0.0,
+        embedding_provider: Optional[str] = None,
+        embedding_model: Optional[str] = None,
+        embedding_dimension: Optional[int] = None,
     ) -> List[RetrievedChunk]:
-        """Perform cosine similarity search against pgvector embeddings."""
+        """Perform cosine similarity search against pgvector embeddings.
+
+        When provider/model/dimension filters are supplied, only chunks created in
+        that exact vector space are searched so embeddings from different providers
+        (e.g. OpenAI vs Gemini) are never mixed.
+        """
         vector_literal = format_pgvector(query_embedding)
-        sql = """
+        conditions = ["(1 - (c.embedding <=> %s::vector)) >= %s"]
+        params: List[Any] = [vector_literal, float(similarity_threshold)]
+
+        if embedding_provider is not None:
+            conditions.append("(c.metadata->>'embedding_provider') = %s")
+            params.append(embedding_provider)
+        if embedding_model is not None:
+            conditions.append("(c.metadata->>'embedding_model') = %s")
+            params.append(embedding_model)
+        if embedding_dimension is not None:
+            conditions.append("(c.metadata->>'embedding_dimension') = %s")
+            params.append(str(int(embedding_dimension)))
+
+        where_clause = " AND ".join(conditions)
+        sql = f"""
             SELECT
                 c.id AS chunk_id,
                 c.document_id,
@@ -368,22 +501,14 @@ class DatabaseManager:
                 1 - (c.embedding <=> %s::vector) AS similarity
             FROM document_chunks c
             INNER JOIN documents d ON d.id = c.document_id
-            WHERE (1 - (c.embedding <=> %s::vector)) >= %s
+            WHERE {where_clause}
             ORDER BY c.embedding <=> %s::vector ASC
             LIMIT %s
         """
+        execute_params = tuple([vector_literal, *params, vector_literal, int(top_k)])
         with self.connection() as conn:
             with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
-                cur.execute(
-                    sql,
-                    (
-                        vector_literal,
-                        vector_literal,
-                        float(similarity_threshold),
-                        vector_literal,
-                        int(top_k),
-                    ),
-                )
+                cur.execute(sql, execute_params)
                 rows = cur.fetchall()
 
         results: List[RetrievedChunk] = []
