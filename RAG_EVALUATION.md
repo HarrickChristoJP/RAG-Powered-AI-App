@@ -10,11 +10,12 @@
 
 - **Test runner:** `pytest 8.4.2` on Python 3.10.0 (`backend/.venv`)
 - **Installed AI SDK:** `google-genai 1.75.0` (`openai` package uninstalled)
-- **Configured models:**
+- **Configured models (unchanged):**
   - Chat model: `gemini-3.8-flash`
   - Embedding model: `gemini-embedding-001` (`output_dimensionality=1536`, L2-normalized)
 - **Command executed:** `backend\.venv\Scripts\pytest.exe tests -v`
-- **Result:** **35 passed, 0 failed, 2 deprecation warnings** (5.07s)
+- **Result:** **47 passed, 0 failed, 2 deprecation warnings** (3.87s)
+- **Frontend build check:** `npm --prefix frontend run build` — **SUCCEEDED** (Vite 6.4.6, built in 5.62s)
 - **Live Gemini / Supabase credentials present:** No (`GEMINI_API_KEY`: unset, `DATABASE_URL`: unset)
 
 ---
@@ -50,7 +51,37 @@
 
 ---
 
-## 4. How to Run the Live Evaluation After Setup
+## 4. Transient Gemini 503 Retry & Resilience Hardening
+
+**Production issue observed (from user-inspected Render logs):**
+- Gemini document and query embeddings returned HTTP 200; all 4 seed documents indexed; Supabase `pgvector` returned 5 chunks.
+- Gemini `generateContent` returned HTTP 503 twice, causing the backend to return HTTP 502 to the frontend.
+
+**SDK inspection findings (`google-genai 1.75.0`):**
+- Default `SyncHttpxClient` timeout is `5.0s` when `HttpOptions.timeout` is unset.
+- Default SDK retry policy uses `tenacity` with 5 attempts and does not honor `Retry-After` headers.
+- The backend now configures `HttpOptions(timeout=30000, retry_options=HttpRetryOptions(attempts=1))` on the `generate_content` client (30s timeout, SDK internal retries disabled to prevent double-retrying) and runs a dedicated, bounded retry loop in `backend/app/rag_pipeline.py`.
+
+**Retry & error-handling behavior verified via mocked unit tests:**
+
+| Behavior | Test Case (`tests/test_rag_pipeline.py`) | Status |
+| --- | --- | --- |
+| Transient 503 recovers on retry | `test_retry_first_503_then_second_succeeds_preserves_context_and_citations` — retries once (~2.0–2.5s backoff), preserves exact prompt/system instruction/few-shots/history/context, calls `retriever.retrieve()` strictly once, retains all citations, logs model/status/attempt/sanitized error without credentials | PASSED |
+| All 3 attempts return 503 | `test_retry_all_three_503_attempts_fail_with_bounded_backoff` — 3 total attempts (2 sleeps: ~2.0–2.5s, ~4.0–4.5s; cap configured at 8s), raises `LLMServiceUnavailableError` (mapped to HTTP 503) with temporary-unavailable message stating question is preserved | PASSED |
+| Auth failures not retried | `test_authentication_failure_is_not_retried` (`401`, `403`, invalid API key `400`) — 1 attempt, 0 sleeps, secret redacted in logs | PASSED |
+| Permanent 4xx not retried | `test_permanent_400_invalid_request_is_not_retried` — 1 attempt, 0 sleeps, raises `LLMGenerationError` | PASSED |
+| Quota error (429) handled separately | `test_quota_429_error_handled_separately_without_retrying` — 1 attempt, 0 sleeps, raises `LLMQuotaExceededError` (mapped to HTTP 429) with Retry-After hint and preserved-question message | PASSED |
+| `Retry-After` honored & capped | `test_retry_respects_retry_after_header_and_caps_large_values` — numeric seconds, HTTP-date parsing, capped at `gemini_retry_max_retry_after_seconds` (15s), exponential step 3 = 8s + jitter | PASSED |
+| Transport timeouts retried | `test_transport_timeout_retries_then_raises_unavailable` — `httpx.ReadTimeout` retried up to 3 attempts, raises `LLMServiceUnavailableError` | PASSED |
+| Credential redaction | `test_sanitize_error_message_scrubs_credentials` — redacts `AIza...` keys, `key=...`, and `Bearer` tokens | PASSED |
+| Client timeout & single SDK attempt | `test_get_client_configures_timeout_and_disables_sdk_double_retry` — verifies `timeout=30000` ms and `retry_options.attempts=1` | PASSED |
+| API status mapping | `test_chat_endpoint_maps_unavailable_and_quota_errors` — `/api/chat` returns HTTP 503 for exhausted transient errors and HTTP 429 for quota errors | PASSED |
+
+> **Transparency:** All retry tests above use mocked `google-genai` exceptions and responses. Live retry verification against the production Gemini endpoint has **not** been executed in this environment.
+
+---
+
+## 5. How to Run the Live Evaluation After Setup
 
 1. Set `GEMINI_API_KEY` and `DATABASE_URL` in `.env` (local) or Render Dashboard (production).
 2. Restart the backend so `seed_loader.py` clears any legacy embeddings and indexes the 4 seed docs with Gemini.

@@ -9,7 +9,13 @@ from fastapi import APIRouter, HTTPException, status
 from app.config import settings
 from app.database import DatabaseError
 from app.embeddings import EmbeddingError
-from app.rag_pipeline import LLMGenerationError, rag_pipeline
+from app.rag_pipeline import (
+    LLMAuthenticationError,
+    LLMGenerationError,
+    LLMQuotaExceededError,
+    LLMServiceUnavailableError,
+    rag_pipeline,
+)
 from app.schemas import ChatRequest, ChatResponse
 
 logger = logging.getLogger(__name__)
@@ -51,6 +57,24 @@ def chat(request: ChatRequest) -> ChatResponse:
         ) from exc
     except EmbeddingError as exc:
         logger.error("Chat failed during Gemini query embedding.")
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=str(exc),
+        ) from exc
+    except LLMQuotaExceededError as exc:
+        logger.warning("Chat failed due to Gemini quota/rate limit (status=429).")
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail=str(exc),
+        ) from exc
+    except LLMServiceUnavailableError as exc:
+        logger.error("Chat failed because Gemini remained temporarily unavailable after retries.")
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
+    except LLMAuthenticationError as exc:
+        logger.error("Chat failed due to Gemini authentication/authorization error.")
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
             detail=str(exc),

@@ -84,6 +84,38 @@ class Settings:
         )
     )
 
+    # Gemini generation timeout & bounded retry settings (for transient 5xx/network errors)
+    gemini_request_timeout_seconds: float = field(
+        default_factory=lambda: max(
+            5.0, min(60.0, _parse_float(os.getenv("GEMINI_REQUEST_TIMEOUT_SECONDS"), 30.0))
+        )
+    )
+    gemini_generation_max_attempts: int = field(
+        default_factory=lambda: max(
+            1, min(5, _parse_int(os.getenv("GEMINI_GENERATION_MAX_ATTEMPTS"), 3))
+        )
+    )
+    gemini_retry_base_delay_seconds: float = field(
+        default_factory=lambda: max(
+            0.1, min(10.0, _parse_float(os.getenv("GEMINI_RETRY_BASE_DELAY_SECONDS"), 2.0))
+        )
+    )
+    gemini_retry_max_delay_seconds: float = field(
+        default_factory=lambda: max(
+            0.5, min(30.0, _parse_float(os.getenv("GEMINI_RETRY_MAX_DELAY_SECONDS"), 8.0))
+        )
+    )
+    gemini_retry_jitter_seconds: float = field(
+        default_factory=lambda: max(
+            0.0, min(2.0, _parse_float(os.getenv("GEMINI_RETRY_JITTER_SECONDS"), 0.5))
+        )
+    )
+    gemini_retry_max_retry_after_seconds: float = field(
+        default_factory=lambda: max(
+            1.0, min(30.0, _parse_float(os.getenv("GEMINI_RETRY_MAX_RETRY_AFTER_SECONDS"), 15.0))
+        )
+    )
+
     # Database settings
     database_url: str = field(default_factory=lambda: os.getenv("DATABASE_URL", "").strip())
 
